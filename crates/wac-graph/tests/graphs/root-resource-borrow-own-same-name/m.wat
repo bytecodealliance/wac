@@ -1,0 +1,10 @@
+(component
+  (import "left" (instance $left (export "item" (type (sub resource)))))
+  (import "right" (instance $right (export "item" (type (sub resource)))))
+  (alias export $left "item" (type $left-item))
+  (alias export $right "item" (type $right-item))
+  (import "borrow-left" (func (param "value" (borrow $left-item))))
+  (import "borrow-right" (func (param "value" (borrow $right-item))))
+  (import "own-left" (func (param "value" (own $left-item))))
+  (import "own-right" (func (param "value" (own $right-item))))
+)

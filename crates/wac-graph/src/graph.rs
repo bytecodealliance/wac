@@ -1768,6 +1768,7 @@ impl<'a> CompositionGraphEncoder<'a> {
                 state.current.type_indexes.insert(ty, index);
             }
             ItemKind::Instance(id) => {
+                encoder.record_instance_resources(state, id, index);
                 // Implements imports are not registered for shared-dependency
                 // aliasing: distinct labels of the same interface must remain
                 // distinct instances rather than collapsing to one.
