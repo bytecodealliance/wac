@@ -150,6 +150,8 @@ pub struct Scope {
     pub type_indexes: IndexMap<Type, u32>,
     /// The map from interface name (i.e. id) to encoded instance index.
     pub instances: IndexMap<String, u32>,
+    /// Resource identities exported by imported instances, including anonymous ones.
+    resource_instances: IndexMap<ResourceId, (u32, String)>,
     /// The map of import/export name to their alias indexes.
     type_aliases: IndexMap<String, u32>,
     /// The map of instance index and type export name to the index of the
@@ -510,6 +512,7 @@ impl<'a> TypeEncoder<'a> {
             "interface `{iid}` is available for aliasing from instance index {import_index}"
         );
         state.current.instances.insert(iid.clone(), import_index);
+        self.record_instance_resources(state, id, import_index);
     }
 
     pub fn interface(&self, state: &mut State, id: InterfaceId) -> u32 {
@@ -735,16 +738,117 @@ impl<'a> TypeEncoder<'a> {
         index
     }
 
+    // A `borrow`/`own` operand keeps the resource's nominal identity: reuse a
+    // type index already bound to it, alias the imported instance export that
+    // carries it, or alias it from an outer scope. Name lookup comes last so a
+    // same-named resource in this scope cannot shadow the referenced one.
+    fn resource_index(&self, state: &mut State, res: ResourceId) -> u32 {
+        let source = self.0.resolve_resource(res);
+        for id in [res, source] {
+            if let Some(index) = state.current.type_indexes.get(&Type::Resource(id)) {
+                return *index;
+            }
+        }
+        let imported = [res, source]
+            .into_iter()
+            .find_map(|id| state.current.resource_instances.get(&id).cloned());
+        let index = if let Some((instance, name)) = imported {
+            let index = state.current.encodable.type_count();
+            state.current.encodable.alias(Alias::InstanceExport {
+                instance,
+                kind: ComponentExportKind::Type,
+                name: &name,
+            });
+            index
+        } else if let Some((count, outer_index)) = Self::outer_resource(state, res, source) {
+            let index = state.current.encodable.type_count();
+            state.current.encodable.alias(Alias::Outer {
+                kind: ComponentOuterAliasKind::Type,
+                count,
+                index: outer_index,
+            });
+            index
+        } else {
+            let name = self.0[res].name.as_str();
+            return state
+                .current
+                .resources
+                .get(name)
+                .copied()
+                .or_else(|| state.used_type_index(name))
+                .expect("resource needs an imported instance export or outer type");
+        };
+        state
+            .current
+            .type_indexes
+            .insert(Type::Resource(res), index);
+        state
+            .current
+            .type_indexes
+            .insert(Type::Resource(source), index);
+        index
+    }
+
+    // An anonymous imported instance can use an outer resource in a function
+    // without re-exporting it. Materialize that resource in the owning outer
+    // scope and return the outer alias count and index for it.
+    fn outer_resource(
+        state: &mut State,
+        res: ResourceId,
+        source: ResourceId,
+    ) -> Option<(u32, u32)> {
+        state
+            .scopes
+            .iter_mut()
+            .rev()
+            .enumerate()
+            .find_map(|(depth, outer)| {
+                let existing = [res, source]
+                    .into_iter()
+                    .find_map(|id| outer.type_indexes.get(&Type::Resource(id)).copied());
+                let index = if let Some(index) = existing {
+                    index
+                } else {
+                    let (instance, name) = [res, source]
+                        .into_iter()
+                        .find_map(|id| outer.resource_instances.get(&id).cloned())?;
+                    let index = outer.encodable.type_count();
+                    outer.encodable.alias(Alias::InstanceExport {
+                        instance,
+                        kind: ComponentExportKind::Type,
+                        name: &name,
+                    });
+                    outer.type_indexes.insert(Type::Resource(res), index);
+                    outer.type_indexes.insert(Type::Resource(source), index);
+                    index
+                };
+                Some((u32::try_from(depth + 1).unwrap(), index))
+            })
+    }
+
+    pub fn record_instance_resources(&self, state: &mut State, id: InterfaceId, instance: u32) {
+        for (name, kind) in &self.0[id].exports {
+            if let ItemKind::Type(Type::Resource(resource)) = kind {
+                let source = self.0.resolve_resource(*resource);
+                for id in [*resource, source] {
+                    state
+                        .current
+                        .resource_instances
+                        .entry(id)
+                        .or_insert_with(|| (instance, name.clone()));
+                }
+            }
+        }
+    }
     fn borrow(&self, state: &mut State, res: ResourceId) -> u32 {
-        assert!(!state.scopes.is_empty());
-        let res = state.current.resources[self.0[res].name.as_str()];
+        let res = self.resource_index(state, res);
         let index = state.current.encodable.type_count();
         state.current.encodable.ty().defined_type().borrow(res);
         index
     }
 
     fn own(&self, state: &mut State, res: ResourceId) -> u32 {
-        let res = state.current.resources[self.0[res].name.as_str()];
+        let res = self.resource_index(state, res);
         let index = state.current.encodable.type_count();
         state.current.encodable.ty().defined_type().own(res);
         index
@@ -835,6 +939,7 @@ impl<'a> TypeEncoder<'a> {
                     .current
                     .encodable
                     .import_type(extern_name, ComponentTypeRef::Instance(index));
+                self.record_instance_resources(state, id, import_index);
                 if implements.is_none() {
                     if let Some(iid) = &self.0[id].id {
                         log::debug!(
@@ -917,6 +1022,7 @@ impl<'a> TypeEncoder<'a> {
         };
 
         state.current.resources.insert(resource.name.clone(), index);
+        state.current.type_indexes.insert(Type::Resource(id), index);
         index
     }
 
@@ -993,6 +1099,7 @@ impl<'a> TypeEncoder<'a> {
         };
 
         state.current.resources.insert(resource.name.clone(), index);
+        state.current.type_indexes.insert(Type::Resource(id), index);
         index
     }
 
