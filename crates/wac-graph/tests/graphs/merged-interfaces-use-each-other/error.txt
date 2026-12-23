@@ -1,0 +1,5 @@
+failed to encode the graph
+
+Caused by:
+    0: failed to merge the type definition for implicit import `a:b/x` due to conflicting types
+    1: cannot merge used type `u` as interface `a:b/y` would use itself through another interface

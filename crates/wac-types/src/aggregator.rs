@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{bail, Context, Result};
 use indexmap::IndexMap;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Used to aggregate types defined in different `Types` collections.
 ///
@@ -29,6 +29,8 @@ pub struct TypeAggregator {
     remapped: HashMap<Type, Type>,
     /// A map of interface names to remapped interface id.
     interfaces: HashMap<String, InterfaceId>,
+    /// The foreign interfaces currently being remapped.
+    remapping: HashSet<InterfaceId>,
     /// Maps import names that were superseded by a higher semver-compatible
     /// version to the canonical (highest version) name.
     name_redirects: HashMap<String, String>,
@@ -257,6 +259,12 @@ impl TypeAggregator {
                     );
                 }
                 None => {
+                    // Each source is free of cycles, but merging can make
+                    // interfaces use each other, which cannot be encoded.
+                    if self.uses_interface(remapped, existing) {
+                        bail!("cannot merge used type `{name}` as interface `{used_interface}` would use itself through another interface");
+                    }
+
                     self.types[existing].uses.insert(
                         name.clone(),
                         UsedType {
@@ -269,6 +277,22 @@ impl TypeAggregator {
         }
 
         Ok(())
+    }
+
+    /// Determines whether an aggregated interface is `target` or uses it,
+    /// directly or through the interfaces it uses.
+    fn uses_interface(&self, id: InterfaceId, target: InterfaceId) -> bool {
+        let mut seen = HashSet::new();
+        let mut stack = vec![id];
+        while let Some(id) = stack.pop() {
+            if id == target {
+                return true;
+            }
+            if seen.insert(id) {
+                stack.extend(self.types[id].uses.values().map(|used| used.interface));
+            }
+        }
+        false
     }
 
     fn merge_world(
@@ -708,6 +732,26 @@ impl TypeAggregator {
     }
 
     fn remap_interface(
+        &mut self,
+        types: &Types,
+        id: InterfaceId,
+        checker: &mut SubtypeChecker,
+    ) -> Result<InterfaceId> {
+        // A component exported by an interface can use the interface's types,
+        // which leads back here before the interface has been remapped.
+        if !self.remapping.insert(id) {
+            bail!(
+                "interface `{name}` exporting a component that uses its types is not yet supported",
+                name = types[id].id.as_deref().unwrap_or("<unnamed>")
+            );
+        }
+
+        let remapped = self.remap_interface_inner(types, id, checker)?;
+        self.remapping.remove(&id);
+        Ok(remapped)
+    }
+
+    fn remap_interface_inner(
         &mut self,
         types: &Types,
         id: InterfaceId,
