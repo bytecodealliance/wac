@@ -1,0 +1,5 @@
+failed to encode the graph
+
+Caused by:
+    0: failed to merge the type definition for implicit import `a:b/i` due to conflicting types
+    1: interface `a:b/i` exporting a component that uses its types is not yet supported
